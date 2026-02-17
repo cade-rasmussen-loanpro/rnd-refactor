@@ -3,9 +3,35 @@
 require 'erb'
 require 'ostruct'
 
+# Build connection inline from lib (so connector has no runtime file reads)
+lms_path = File.expand_path('../../lib/lms/api_connection.rb', __dir__)
+rdn_path = File.expand_path('../../lib/rdn/api_connection.rb', __dir__)
+lms_str = File.read(lms_path).rstrip
+rdn_str = File.read(rdn_path).rstrip
+lms = eval(lms_str)
+rdn = eval(rdn_str)
+
+lms_lines = lms_str.lines
+auth_idx = lms_lines.index { |l| l.strip.start_with?('authorization:') }
+base_uri_idx = lms_lines.index { |l| l.strip.start_with?('base_uri:') }
+auth_block = lms_lines[auth_idx...base_uri_idx].join
+base_uri_block = lms_lines[base_uri_idx..-2].join
+
+connection_fields = (lms[:fields] + rdn[:fields]).inspect
+connection_source = <<~RUBY.strip
+  {
+    fields: #{connection_fields},
+
+  #{auth_block}
+
+  #{base_uri_block}
+  }
+RUBY
+
+
 config = {
   title: 'RDN Connector SDK',
-  connection: File.read('../../lib/lms/api_connection.rb').rstrip,
+  connection: connection_source,
   actions: File.read('./src/actions.rb').rstrip,
   pick_lists: File.read('./src/pick_lists.rb').rstrip,
   triggers: File.read('./src/triggers.rb').rstrip,
@@ -14,7 +40,7 @@ config = {
     File.read('../../lib/helpers/simple_fields_helper.rb').rstrip,
     File.read('./src/rdn_library.rb').rstrip
   ],
-  methods: {},
+  methods: File.read('./src/methods.rb').rstrip,
   test: "lambda { |connection| post('Loans/Autopal.Search()?$top=1') }"
 }
 

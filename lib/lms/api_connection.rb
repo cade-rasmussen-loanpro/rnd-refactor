@@ -4,6 +4,7 @@
         name: "domain", 
         label: "Domain",
         hint: "loanpro or your PSaaS name.",
+        default: 'loanpro',
         optional: false 
       },
       { 

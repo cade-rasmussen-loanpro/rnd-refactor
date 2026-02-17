@@ -20,7 +20,7 @@
       %w[816 816],
       %w[817 817],
       %w[818 818],
-      %w[catch-all Catch-All]
+      ['Catch All', 'catch-all']
     ]
   end
 }

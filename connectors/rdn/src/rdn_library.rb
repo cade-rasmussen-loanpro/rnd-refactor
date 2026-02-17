@@ -167,6 +167,7 @@ module RdnActions
     }
   end
 
+  #this is to get base loan information to be used in other actions. 
   def self.base_action
     {
       title: 'Get Loan Information',
@@ -220,16 +221,19 @@ module RdnActions
         }
       ],
 
+      # execute: lambda do |_connection, input|
 
+      #   filter_stmt = f"customFieldId eq {input['rdn_case_number_custom_field_id']} and customFieldValue eq '{input['rdn_case_number']}' and entityType eq 'Entity.LoanSettings'"
+      #   params = { "$filter": filter_stmt }
+      #   LoanProApiClient.request(
+      #     self,
+      #     method: :get,
+      #     endpoint: "odata.svc/Loans(#{input['loan_id']})?$select=id,settingsId",
+      #   )
+      # end,
+      
       execute: lambda do |_connection, input|
-
-        filter_stmt = f"customFieldId eq {input['rdn_case_number_custom_field_id']} and customFieldValue eq '{input['rdn_case_number']}' and entityType eq 'Entity.LoanSettings'"
-        params = { "$filter": filter_stmt }
-        LoanProApiClient.request(
-          self,
-          method: :get,
-          endpoint: "odata.svc/Loans(#{input['loan_id']})?$select=id,settingsId",
-        )
+        call(:get_base_loan_information, self, input, _connection)
       end,
 
       output_fields: lambda do |_object_definitions, _connection, _input_fields|
@@ -267,14 +271,127 @@ module RdnTriggers
       input_fields: lambda do |_object_definitions|
         [
           {
-            name: 'Monitored Event Types',
+            name: 'monitored_event_types',
             label: 'Monitored Event Types',
             control_type: 'multiselect',
             pick_list: 'rdn_event_types',
             optional: false
+          },
+          {
+            name: "last_event_id",
+            label: "Last Event ID",
+            type: "string",
+            optional: false,
+            sticky: true,
+            hint: "When you start this recipe for the first time, it picks up " \
+                  "trigger events with IDs greater than your listed ID. This " \
+                  "is a required field."
           }
         ]
       end,
+
+      poll: lambda do |_connection, input, closure, eis, eos|
+
+        #workato has a limit of 100 events per poll, so we limit so the recipe doesn't stop unexpectedly.
+        max_events = 1000
+
+        closure = {} unless closure.present?
+
+        #mainly used for the first poll, so that the recipe continues. 
+        last_id = (closure['cursor'] || input['last_event_id']).to_i
+
+        #the api call to rdn to get events from the firehose.
+        response = post("https://#{_connection['rdn_api_domain']}.recoverydatabase.net/rest/getFireHose")
+          .headers("api-key": _connection["rdn_api_key"])
+          .payload(last_event_id: last_id, show_lender_events: true)
+
+        events = response['meta_data'] || []
+
+        #input field for configuration on the events the recipe is going to monitor
+        monitored_event_types = input['monitored_event_types']
+
+        filtered = if monitored_event_types.include?('catch-all')
+          # Catch-all: use all events from this poll, regardless of id or type
+          events.sort_by { |e| e['event_id'].to_i }
+        else
+          events
+            .select { |e| e['event_id'].to_i > last_id.to_i }
+            .select { |e| monitored_event_types.include?(e['event_type']) }
+            .sort_by { |e| e['event_id'].to_i }
+        end
+
+        batch = filtered.first(max_events)
+        remaining = filtered.drop(max_events)
+
+        batch.each {|event| puts '\t>> Creating job for event: #{event}'}
+
+        if batch.any?
+          closure['cursor'] = batch.last['event_id']
+        else
+          closure['cursor'] = last_id
+        end
+
+        batch.each {|event| event['next_poll_id'] = closure['cursor']}
+        
+        {
+          events: batch,
+          next_poll: closure,
+          can_poll_more: remaining.any?
+        }
+      end,
+
+      dedup: lambda do |event|
+        event['event_id']
+      end,
+
+      output_fields: lambda do |object_definitions|
+        [
+          {
+            name: "event_type",
+            type: "string"
+          },
+          {
+            name: "case_id",
+            type: "string"
+          },
+          {
+            name: "old",
+            type: "string"
+          },
+          {
+            name: "new",
+            type: "string"
+          },
+          {
+            name: "occurred_at",
+            type: "datetime"
+          },
+          {
+            name: "additional",
+            type: "string"
+          },
+          {
+            name: "event_id",
+            type: "string"
+          },
+          {
+            name: "next_poll_id",
+            type: "string"
+          }
+        ]
+      end,
+
+      sample_output: lambda do |connection, input|
+        {
+          "event_type": "200",
+          "case_id": "2070886270",
+          "old": "",
+          "new": "Testing an update... testy test test test.",
+          "occurred_at": "2024-01-16T14:11:03-07:00",
+          "additional": "1193898583",
+          "event_id": "2167832443"
+        }
+      end
     }
   end
 end
